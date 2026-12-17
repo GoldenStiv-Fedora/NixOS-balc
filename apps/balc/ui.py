@@ -51,6 +51,7 @@ class BalcApp:
         self._auto_ticks = 0
         self._sort_col = "name"
         self._sort_reverse = False
+        self._sudo_password = None
 
         self._build_ui()
         self.log_line("Приложение запущено.")
@@ -78,6 +79,9 @@ class BalcApp:
         fleet_menu.add_command(label="Мастер-пароль…", command=self.unlock_token)
         fleet_menu.add_command(label="Забыть токен", command=self.forget_token)
         fleet_menu.add_command(label="Токен GitHub (простой)…", command=self.edit_token)
+        fleet_menu.add_separator()
+        fleet_menu.add_command(label="Пароль sudo…", command=self.set_sudo_password)
+        fleet_menu.add_command(label="Забыть пароль sudo", command=self.forget_sudo_password)
         fleet_menu.add_separator()
         fleet_menu.add_command(label="Выход", command=self.on_close)
         menubar.add_cascade(label="Парк", menu=fleet_menu)
@@ -753,6 +757,8 @@ class BalcApp:
             ),
         ):
             return
+        if not self.ensure_sudo_password("Пересобрать"):
+            return
 
         old_attempt = status.last_attempt_at
         self._rebuild_running = True
@@ -761,14 +767,14 @@ class BalcApp:
         self.log_line(f"{name}: запуск пересборки...")
         threading.Thread(
             target=self._rebuild_worker,
-            args=(mac, old_attempt),
+            args=(mac, old_attempt, self._sudo_password),
             daemon=True,
         ).start()
 
-    def _rebuild_worker(self, mac: str, old_attempt: str) -> None:
+    def _rebuild_worker(self, mac: str, old_attempt: str, sudo_password: Optional[str]) -> None:
         name = self.fleet.display_name(mac)
         try:
-            ok, message = self.fleet.request_rebuild(mac)
+            ok, message = self.fleet.request_rebuild(mac, sudo_password=sudo_password)
             if not ok:
                 self._queue.put(("rebuild_done", (mac, False, message)))
                 return
@@ -853,6 +859,8 @@ class BalcApp:
             ),
         ):
             return
+        if not self.ensure_sudo_password("Обновить отстающие"):
+            return
 
         self._rebuild_running = True
         self._update_busy()
@@ -862,17 +870,17 @@ class BalcApp:
         )
         threading.Thread(
             target=self._batch_rebuild_worker,
-            args=(actionable,),
+            args=(actionable, self._sudo_password),
             daemon=True,
         ).start()
 
-    def _batch_rebuild_worker(self, items) -> None:
+    def _batch_rebuild_worker(self, items, sudo_password: Optional[str]) -> None:
         ok_count = 0
         fail_count = 0
         for mac, _record, _status in items:
             name = self.fleet.display_name(mac)
             try:
-                ok, message = self.fleet.request_rebuild(mac)
+                ok, message = self.fleet.request_rebuild(mac, sudo_password=sudo_password)
             except Exception as exc:
                 ok, message = False, f"ошибка: {exc}"
             if ok:
@@ -919,20 +927,22 @@ class BalcApp:
         )
         if not confirm:
             return
+        if not self.ensure_sudo_password(spec["verb"]):
+            return
         self._power_running = True
         self._update_busy()
         self.status_var.set(f"{spec['doing']}: {name}")
         self.log_line(f"{name}: {spec['doing'].lower()}...")
         threading.Thread(
             target=self._power_worker,
-            args=(mac, action),
+            args=(mac, action, self._sudo_password),
             daemon=True,
         ).start()
 
-    def _power_worker(self, mac: str, action: str) -> None:
+    def _power_worker(self, mac: str, action: str, sudo_password: Optional[str]) -> None:
         name = self.fleet.display_name(mac)
         try:
-            ok, message = self.fleet.request_power(mac, action)
+            ok, message = self.fleet.request_power(mac, action, sudo_password=sudo_password)
         except Exception as exc:
             ok, message = False, f"ошибка: {exc}"
         self._queue.put(("power_done", (mac, action, ok, message, name)))
@@ -961,23 +971,25 @@ class BalcApp:
         )
         if not confirm:
             return
+        if not self.ensure_sudo_password(spec["verb_all"]):
+            return
         self._power_running = True
         self._update_busy()
         self.status_var.set(f"{spec['doing']}: {len(names)} ПК")
         self.log_line(f"{spec['title']}: отправка на {len(names)} ПК")
         threading.Thread(
             target=self._batch_power_worker,
-            args=(targets, action),
+            args=(targets, action, self._sudo_password),
             daemon=True,
         ).start()
 
-    def _batch_power_worker(self, items, action: str) -> None:
+    def _batch_power_worker(self, items, action: str, sudo_password: Optional[str]) -> None:
         ok_count = 0
         fail_count = 0
         for mac, _record, _status in items:
             name = self.fleet.display_name(mac)
             try:
-                ok, message = self.fleet.request_power(mac, action)
+                ok, message = self.fleet.request_power(mac, action, sudo_password=sudo_password)
             except Exception as exc:
                 ok, message = False, f"ошибка: {exc}"
             if ok:
@@ -1045,6 +1057,21 @@ class BalcApp:
         Запускает службу синка: изменение только инвентаря не вызывает
         пересборку, скрипт лишь обновляет системную копию файла.
         """
+        sudo_password = self._sudo_password
+
+        def _needs_password(text: str) -> bool:
+            lowered = (text or "").lower()
+            return any(
+                marker in lowered
+                for marker in (
+                    "password is required",
+                    "a password is required",
+                    "no password was provided",
+                    "требуется пароль",
+                    "пароль не предоставлен",
+                    "необходим пароль",
+                )
+            )
 
         def run() -> None:
             try:
@@ -1054,10 +1081,22 @@ class BalcApp:
                     text=True,
                     timeout=600,
                 )
+                detail = (result.stderr or result.stdout).strip()
+                if result.returncode != 0 and _needs_password(detail) and sudo_password:
+                    result = subprocess.run(
+                        ["sudo", "-S", "-p", "", config.SYNC_COMMAND],
+                        input=sudo_password + "\n",
+                        capture_output=True,
+                        text=True,
+                        timeout=600,
+                    )
+                    detail = (result.stderr or result.stdout).strip()
                 if result.returncode == 0:
                     self._queue.put(("log", "Системная копия инвентаря обновлена."))
                 else:
-                    detail = (result.stderr or result.stdout).strip()[:160]
+                    detail = detail[:160]
+                    if _needs_password(detail) and not sudo_password:
+                        detail = (detail + " (задайте «Парк → Пароль sudo…»)").strip()
                     self._queue.put(("log", f"Синк не выполнен: {detail}"))
             except (OSError, subprocess.SubprocessError) as exc:
                 self._queue.put(("log", f"Синк не выполнен: {exc}"))
@@ -1190,6 +1229,36 @@ class BalcApp:
                 "Токен GitHub",
                 f"Не удалось сохранить токен: {exc}",
             )
+
+    def set_sudo_password(self) -> bool:
+        password = simpledialog.askstring(
+            "Пароль sudo",
+            "Введите пароль sudo пользователя balc.\n"
+            "Пароль хранится только в памяти до закрытия приложения\n"
+            "или нажатия «Забыть пароль sudo».",
+            show="*",
+            parent=self.root,
+        )
+        if password is None:
+            return False
+        self._sudo_password = password
+        self.log_line("Пароль sudo сохранён в памяти (до закрытия приложения).")
+        return True
+
+    def forget_sudo_password(self) -> None:
+        self._sudo_password = None
+        self.log_line("Пароль sudo забыт.")
+
+    def ensure_sudo_password(self, purpose: str) -> bool:
+        if self._sudo_password:
+            return True
+        messagebox.showinfo(
+            "Требуется пароль sudo",
+            f"Для действия «{purpose}» нужен пароль sudo.\n\n"
+            "Если на ПК ещё не применены правила NOPASSWD, "
+            "приложение использует введённый пароль.",
+        )
+        return self.set_sudo_password()
 
     def open_ssh(self) -> None:
         mac = self.selected_mac()

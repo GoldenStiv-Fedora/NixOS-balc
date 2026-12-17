@@ -255,13 +255,13 @@ class FleetManager:
             return status.ip
         return mac
 
-    def request_rebuild(self, mac: str) -> Tuple[bool, str]:
+    def request_rebuild(self, mac: str, sudo_password: Optional[str] = None) -> Tuple[bool, str]:
         status = self.statuses.get(mac)
         if status is None or not status.ip:
             return False, "неизвестен IP"
         if not status.online:
             return False, "ПК не в сети"
-        ok, message = ssh_request_rebuild(status.ip)
+        ok, message = ssh_request_rebuild(status.ip, sudo_password=sudo_password)
         if ok:
             self.notifier.info(f"{self.display_name(mac)}: {message}")
             self.history.event("rebuild", message, mac)
@@ -270,13 +270,13 @@ class FleetManager:
             self.history.event("error", message, mac)
         return ok, message
 
-    def request_power(self, mac: str, action: str) -> Tuple[bool, str]:
+    def request_power(self, mac: str, action: str, sudo_password: Optional[str] = None) -> Tuple[bool, str]:
         status = self.statuses.get(mac)
         if status is None or not status.ip:
             return False, "неизвестен IP"
         if not status.online:
             return False, "ПК не в сети"
-        ok, message = ssh_request_power(status.ip, action)
+        ok, message = ssh_request_power(status.ip, action, sudo_password=sudo_password)
         label = {"reboot": "Перезагрузка", "shutdown": "Выключение"}.get(action, action)
         if ok:
             self.notifier.info(f"{self.display_name(mac)}: {label.lower()} — {message}")
