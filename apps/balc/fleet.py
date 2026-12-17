@@ -12,6 +12,7 @@ from inventory import Inventory
 from models import PcStatus
 from notify import Notifier
 from probe import probe_host
+from power import request_power as ssh_request_power
 from rebuild import request_rebuild as ssh_request_rebuild
 from rebuild import wait_for_rebuild
 from scanner import local_subnets, scan_many
@@ -268,6 +269,26 @@ class FleetManager:
             self.notifier.error(f"{self.display_name(mac)}: {message}")
             self.history.event("error", message, mac)
         return ok, message
+
+    def request_power(self, mac: str, action: str) -> Tuple[bool, str]:
+        status = self.statuses.get(mac)
+        if status is None or not status.ip:
+            return False, "неизвестен IP"
+        if not status.online:
+            return False, "ПК не в сети"
+        ok, message = ssh_request_power(status.ip, action)
+        label = {"reboot": "Перезагрузка", "shutdown": "Выключение"}.get(action, action)
+        if ok:
+            self.notifier.info(f"{self.display_name(mac)}: {label.lower()} — {message}")
+            self.history.event("power", f"{label}: {message}", mac)
+        else:
+            self.notifier.error(f"{self.display_name(mac)}: {label.lower()} — {message}")
+            self.history.event("error", f"{label}: {message}", mac)
+        return ok, message
+
+    def online_targets(self) -> List[Tuple[str, Dict, PcStatus]]:
+        """Все ПК, доступные по сети сейчас."""
+        return [item for item in self.rows() if item[2].online and item[2].ip]
 
     def wait_rebuild(
         self,

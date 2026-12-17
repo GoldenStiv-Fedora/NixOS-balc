@@ -44,6 +44,7 @@ class BalcApp:
         self._queue: "queue.Queue[Tuple[str, object]]" = queue.Queue()
         self._refresh_running = False
         self._rebuild_running = False
+        self._power_running = False
         self._rename_running = False
         self._settings_running = False
         self._closing = False
@@ -84,6 +85,12 @@ class BalcApp:
         pc_menu = tk.Menu(menubar, tearoff=0)
         pc_menu.add_command(label="Пересобрать", command=self.rebuild_selected)
         pc_menu.add_command(label="Обновить отстающие", command=self.rebuild_needed)
+        pc_menu.add_separator()
+        pc_menu.add_command(label="Перезагрузить ПК", command=self.reboot_selected)
+        pc_menu.add_command(label="Перезагрузить все ПК", command=self.reboot_all)
+        pc_menu.add_command(label="Выключить ПК", command=self.shutdown_selected)
+        pc_menu.add_command(label="Выключить все ПК", command=self.shutdown_all)
+        pc_menu.add_separator()
         pc_menu.add_command(label="Переименовать", command=self.rename_selected)
         pc_menu.add_command(label="Открыть SSH", command=self.open_ssh)
         pc_menu.add_command(label="Копировать IP", command=self.copy_ip)
@@ -106,6 +113,10 @@ class BalcApp:
             top, text="Обновить отстающие", command=self.rebuild_needed
         )
         self.btn_rebuild_needed.pack(side="left", padx=(6, 0))
+        self.btn_reboot = ttk.Button(top, text="Перезагрузить ПК", command=self.reboot_selected)
+        self.btn_reboot.pack(side="left", padx=(6, 0))
+        self.btn_shutdown = ttk.Button(top, text="Выключить ПК", command=self.shutdown_selected)
+        self.btn_shutdown.pack(side="left", padx=(6, 0))
         self.btn_rename = ttk.Button(top, text="Переименовать", command=self.rename_selected)
         self.btn_rename.pack(side="left", padx=(6, 0))
         self.btn_subnets = ttk.Button(top, text="Подсети…", command=self.edit_subnets)
@@ -189,8 +200,11 @@ class BalcApp:
         self.context_menu = tk.Menu(self.root, tearoff=0)
         self.context_menu.add_command(label="Пересобрать", command=self.rebuild_selected)
         self.context_menu.add_command(label="Обновить отстающие", command=self.rebuild_needed)
-        self.context_menu.add_command(label="Переименовать", command=self.rename_selected)
         self.context_menu.add_separator()
+        self.context_menu.add_command(label="Перезагрузить ПК", command=self.reboot_selected)
+        self.context_menu.add_command(label="Выключить ПК", command=self.shutdown_selected)
+        self.context_menu.add_separator()
+        self.context_menu.add_command(label="Переименовать", command=self.rename_selected)
         self.context_menu.add_command(label="Открыть SSH", command=self.open_ssh)
         self.context_menu.add_command(label="Копировать IP", command=self.copy_ip)
         self.context_menu.add_separator()
@@ -303,6 +317,42 @@ class BalcApp:
                         messagebox.showerror("Имя ПК", str(message))
                     self.render()
                     self.status_var.set(self._summary())
+                elif kind == "power_done":
+                    mac, action, ok, message, name = payload  # type: ignore[misc]
+                    self._power_running = False
+                    self._update_busy()
+                    spec = config.POWER_ACTIONS.get(str(action), {})
+                    title = spec.get('title', str(action))
+                    self.log_line(f"{name}: {title.lower()} — {'успешно' if ok else 'ошибка'}: {message}")
+                    if ok:
+                        messagebox.showinfo(title, f"{name}: {message}")
+                    else:
+                        messagebox.showerror(title, f"{name}: {message}")
+                    self.status_var.set(self._summary())
+                    self.root.after(1500, self.refresh_async)
+                elif kind == "batch_power_done":
+                    action, ok_count, fail_count, total = payload  # type: ignore[misc]
+                    self._power_running = False
+                    self._update_busy()
+                    spec = config.POWER_ACTIONS.get(str(action), {})
+                    title = spec.get('title', str(action))
+                    self.log_line(
+                        f"{title}: отправлено {ok_count} из {total}, ошибок {fail_count}."
+                    )
+                    self.status_var.set(self._summary())
+                    if fail_count:
+                        messagebox.showwarning(
+                            title,
+                            f"Команда отправлена: {ok_count} из {total}.\n"
+                            f"Не удалось отправить: {fail_count}.\n"
+                            "Подробности — в журнале.",
+                        )
+                    else:
+                        messagebox.showinfo(
+                            title,
+                            f"Команда отправлена на {ok_count} ПК.",
+                        )
+                    self.root.after(5000, self.refresh_async)
                 elif kind == "settings_done":
                     ok, message = payload  # type: ignore[misc]
                     self._settings_running = False
@@ -336,6 +386,7 @@ class BalcApp:
             self.auto_var.get()
             and not self._refresh_running
             and not self._rebuild_running
+            and not self._power_running
             and not self._rename_running
             and not self._settings_running
         ):
@@ -349,6 +400,7 @@ class BalcApp:
         busy = (
             self._refresh_running
             or self._rebuild_running
+            or self._power_running
             or self._rename_running
             or self._settings_running
         )
@@ -358,6 +410,8 @@ class BalcApp:
             self.btn_discover,
             self.btn_rebuild,
             self.btn_rebuild_needed,
+            self.btn_reboot,
+            self.btn_shutdown,
             self.btn_rename,
             self.btn_subnets,
         ):
@@ -370,7 +424,7 @@ class BalcApp:
     def refresh_async(self, discover: bool = False, force_reload: bool = False) -> None:
         if self._refresh_running:
             return
-        if self._rebuild_running or self._rename_running or self._settings_running:
+        if self._rebuild_running or self._power_running or self._rename_running or self._settings_running:
             self.log_line("Дождитесь завершения текущей операции.")
             return
         self._refresh_running = True
@@ -682,7 +736,7 @@ class BalcApp:
         if not mac:
             messagebox.showinfo("Пересборка", "Сначала выберите ПК.")
             return
-        if self._rebuild_running:
+        if self._rebuild_running or self._power_running:
             messagebox.showinfo("Пересборка", "Пересборка уже выполняется.")
             return
         status = self.fleet.statuses.get(mac)
@@ -740,7 +794,7 @@ class BalcApp:
         self.root.after(500, self.refresh_async)
 
     def rebuild_needed(self) -> None:
-        if self._rebuild_running:
+        if self._rebuild_running or self._power_running:
             messagebox.showinfo("Обновление", "Операция уже выполняется.")
             return
         target = self.fleet.target_commit
@@ -828,6 +882,111 @@ class BalcApp:
                 fail_count += 1
                 self._queue.put(("log", f"{name}: ошибка запуска — {message}"))
         self._queue.put(("batch_rebuild_done", (ok_count, fail_count, len(items))))
+
+    def reboot_selected(self) -> None:
+        self._power_selected("reboot")
+
+    def shutdown_selected(self) -> None:
+        self._power_selected("shutdown")
+
+    def reboot_all(self) -> None:
+        self._power_all("reboot")
+
+    def shutdown_all(self) -> None:
+        self._power_all("shutdown")
+
+    def _power_selected(self, action: str) -> None:
+        spec = config.POWER_ACTIONS.get(action)
+        if spec is None:
+            return
+        mac = self.selected_mac()
+        if not mac:
+            messagebox.showinfo(spec["title"], "Сначала выберите ПК.")
+            return
+        if self._power_running or self._rebuild_running:
+            messagebox.showinfo(spec["title"], "Сейчас выполняется другая операция.")
+            return
+        status = self.fleet.statuses.get(mac)
+        if status is None or not status.online:
+            messagebox.showerror(spec["title"], "ПК не в сети.")
+            return
+        name = self.fleet.display_name(mac)
+        confirm = messagebox.askyesno(
+            spec["title"],
+            f"{spec['verb']} ПК «{name}»?\n\n"
+            "Команда будет отправлена по SSH на выбранный ПК.",
+            icon="warning",
+        )
+        if not confirm:
+            return
+        self._power_running = True
+        self._update_busy()
+        self.status_var.set(f"{spec['doing']}: {name}")
+        self.log_line(f"{name}: {spec['doing'].lower()}...")
+        threading.Thread(
+            target=self._power_worker,
+            args=(mac, action),
+            daemon=True,
+        ).start()
+
+    def _power_worker(self, mac: str, action: str) -> None:
+        name = self.fleet.display_name(mac)
+        try:
+            ok, message = self.fleet.request_power(mac, action)
+        except Exception as exc:
+            ok, message = False, f"ошибка: {exc}"
+        self._queue.put(("power_done", (mac, action, ok, message, name)))
+
+    def _power_all(self, action: str) -> None:
+        spec = config.POWER_ACTIONS.get(action)
+        if spec is None:
+            return
+        if self._power_running or self._rebuild_running:
+            messagebox.showinfo(spec["title"], "Сейчас выполняется другая операция.")
+            return
+        targets = self.fleet.online_targets()
+        if not targets:
+            messagebox.showinfo(spec["title"], "Нет доступных по сети ПК.")
+            return
+        names = [self.fleet.display_name(mac) for mac, _r, _s in targets]
+        preview = "\n".join(f"• {name}" for name in names[:12])
+        if len(names) > 12:
+            preview += f"\n… и ещё {len(names) - 12}"
+        confirm = messagebox.askyesno(
+            spec["title"],
+            f"{spec['verb_all']} ({len(names)} ПК)?\n\n{preview}\n\n"
+            "Команда будет отправлена на все ПК, которые сейчас в сети.\n"
+            "Действие необратимо.",
+            icon="warning",
+        )
+        if not confirm:
+            return
+        self._power_running = True
+        self._update_busy()
+        self.status_var.set(f"{spec['doing']}: {len(names)} ПК")
+        self.log_line(f"{spec['title']}: отправка на {len(names)} ПК")
+        threading.Thread(
+            target=self._batch_power_worker,
+            args=(targets, action),
+            daemon=True,
+        ).start()
+
+    def _batch_power_worker(self, items, action: str) -> None:
+        ok_count = 0
+        fail_count = 0
+        for mac, _record, _status in items:
+            name = self.fleet.display_name(mac)
+            try:
+                ok, message = self.fleet.request_power(mac, action)
+            except Exception as exc:
+                ok, message = False, f"ошибка: {exc}"
+            if ok:
+                ok_count += 1
+                self._queue.put(("log", f"{name}: {message}"))
+            else:
+                fail_count += 1
+                self._queue.put(("log", f"{name}: ошибка — {message}"))
+        self._queue.put(("batch_power_done", (action, ok_count, fail_count, len(items))))
 
     def rename_selected(self) -> None:
         mac = self.selected_mac()

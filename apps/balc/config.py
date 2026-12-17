@@ -5,7 +5,7 @@ from pathlib import Path
 
 APP_NAME = "balc"
 APP_TITLE = "balc — управление парком"
-APP_VERSION = "0.2.0"
+APP_VERSION = "0.2.1"
 
 HOME = Path.home()
 CONFIG_DIR = HOME / ".config" / "balc"
@@ -36,8 +36,29 @@ SSH_COMMAND_TIMEOUT = 25
 
 REBUILD_TRIGGER = "/run/current-system/sw/bin/nixos-fleet-rebuild"
 REBUILD_SERVICE = "nixos-fleet-rebuild.service"
+REBOOT_TRIGGER = "/run/current-system/sw/bin/nixos-fleet-power-reboot"
+SHUTDOWN_TRIGGER = "/run/current-system/sw/bin/nixos-fleet-power-off"
 SYNC_COMMAND = "/run/current-system/sw/bin/nixos-git-sync"
 STATUS_FILE = "/var/lib/nixos-git-sync/status.json"
+
+POWER_ACTIONS = {
+    "reboot": {
+        "title": "Перезагрузка",
+        "verb": "Перезагрузить",
+        "verb_all": "Перезагрузить все",
+        "doing": "Перезагрузка",
+        "trigger": REBOOT_TRIGGER,
+        "ok": "команда перезагрузки отправлена",
+    },
+    "shutdown": {
+        "title": "Выключение",
+        "verb": "Выключить",
+        "verb_all": "Выключить все",
+        "doing": "Выключение",
+        "trigger": SHUTDOWN_TRIGGER,
+        "ok": "команда выключения отправлена",
+    },
+}
 
 REFRESH_SECONDS = 60
 DISCOVERY_CACHE_SECONDS = 300
