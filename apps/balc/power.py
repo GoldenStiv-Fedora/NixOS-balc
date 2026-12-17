@@ -16,18 +16,40 @@ def _needs_password(text: str) -> bool:
     return ("password" in lowered) or ("парол" in lowered)
 
 
+def _command_missing(text: str) -> bool:
+    lowered = (text or "").lower()
+    markers = (
+        "command not found",
+        "команда не найдена",
+        "no such file or directory",
+        "not found",
+    )
+    return any(marker in lowered for marker in markers)
+
+
+def _run_sudo(ssh: SshClient, trigger: str, sudo_password: Optional[str], timeout: int = 20):
+    command = f"sudo -n {trigger}"
+    code, out, err = ssh.run(command, timeout=timeout)
+    if code != 0 and _needs_password(err + out):
+        password = shlex.quote((sudo_password or SSH_PASSWORD or ""))
+        fallback = f"printf '%s\\n' {password} | sudo -S -p '' {trigger}"
+        code, out, err = ssh.run(fallback, timeout=timeout)
+    return code, out, err
+
+
 def request_power(ip: str, action: str, sudo_password: Optional[str] = None) -> Tuple[bool, str]:
     spec = POWER_ACTIONS.get(action)
     if spec is None:
         return False, f"неизвестное действие: {action}"
-    command = f"sudo -n {spec['trigger']}"
     try:
         with SshClient(ip) as ssh:
-            code, out, err = ssh.run(command, timeout=20)
-            if code != 0 and _needs_password(err + out):
-                password = shlex.quote((sudo_password or SSH_PASSWORD or ""))
-                fallback = f"printf '%s\\n' {password} | sudo -S -p '' {spec['trigger']}"
-                code, out, err = ssh.run(fallback, timeout=20)
+            code, out, err = _run_sudo(ssh, spec["trigger"], sudo_password)
+            # Если на ПК ещё не развёрнут триггер из git-sync.nix, используем
+            # прямую команду systemctl (работает с паролем sudo).
+            if code != 0 and _command_missing(err + out):
+                direct = spec.get("direct")
+                if direct:
+                    code, out, err = _run_sudo(ssh, direct, sudo_password)
     except SshError as exc:
         # При выключении/перезагрузке SSH может оборваться после приёма команды.
         text = str(exc)

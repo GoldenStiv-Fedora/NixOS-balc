@@ -5,7 +5,7 @@ from pathlib import Path
 
 APP_NAME = "balc"
 APP_TITLE = "balc — управление парком"
-APP_VERSION = "0.2.2"
+APP_VERSION = "0.2.3"
 
 HOME = Path.home()
 CONFIG_DIR = HOME / ".config" / "balc"
@@ -48,6 +48,7 @@ POWER_ACTIONS = {
         "verb_all": "Перезагрузить все",
         "doing": "Перезагрузка",
         "trigger": REBOOT_TRIGGER,
+        "direct": "/run/current-system/sw/bin/systemctl reboot --no-block",
         "ok": "команда перезагрузки отправлена",
     },
     "shutdown": {
@@ -56,6 +57,7 @@ POWER_ACTIONS = {
         "verb_all": "Выключить все",
         "doing": "Выключение",
         "trigger": SHUTDOWN_TRIGGER,
+        "direct": "/run/current-system/sw/bin/systemctl poweroff --no-block",
         "ok": "команда выключения отправлена",
     },
 }
