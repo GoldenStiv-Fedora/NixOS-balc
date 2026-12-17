@@ -12,15 +12,8 @@ from ssh_client import SshClient, SshError
 
 def _needs_password(text: str) -> bool:
     lowered = (text or "").lower()
-    markers = (
-        "password is required",
-        "a password is required",
-        "no password was provided",
-        "требуется пароль",
-        "пароль не предоставлен",
-        "необходим пароль",
-    )
-    return any(marker in lowered for marker in markers)
+    # Любое упоминание пароля/sudo-пароля: пробуем fallback через sudo -S.
+    return ("password" in lowered) or ("парол" in lowered)
 
 
 def request_rebuild(ip: str, sudo_password: Optional[str] = None) -> Tuple[bool, str]:

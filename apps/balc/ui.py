@@ -1061,17 +1061,7 @@ class BalcApp:
 
         def _needs_password(text: str) -> bool:
             lowered = (text or "").lower()
-            return any(
-                marker in lowered
-                for marker in (
-                    "password is required",
-                    "a password is required",
-                    "no password was provided",
-                    "требуется пароль",
-                    "пароль не предоставлен",
-                    "необходим пароль",
-                )
-            )
+            return ("password" in lowered) or ("парол" in lowered)
 
         def run() -> None:
             try:
